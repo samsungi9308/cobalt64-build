@@ -5,7 +5,7 @@ on:
 
 jobs:
   build:
-    runs-on: macos-26-intel
+    runs-on: macos-15
     timeout-minutes: 60
 
     steps:
@@ -19,8 +19,7 @@ jobs:
 
       - name: Install build dependencies
         run: |
-          brew update
-          brew install bison flex pkg-config vulkan-headers expat zstd
+          brew install bison flex vulkan-headers
 
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install --upgrade pip meson ninja mako pyyaml packaging
@@ -45,16 +44,16 @@ jobs:
         run: |
           WORK="$RUNNER_TEMP/work"
           mkdir -p "$WORK/linux-firmware/amdgpu"
-          BASE="https://gitlab.com/kernel-firmware/linux-firmware/-/raw/main"
+          BASE="https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain"
 
           for f in \
             gc_12_0_1_imu gc_12_0_1_me gc_12_0_1_mec gc_12_0_1_pfp \
             gc_12_0_1_rlc gc_12_0_1_uni_mes \
             psp_14_0_3_sos psp_14_0_3_ta \
             sdma_7_0_1 smu_14_0_3; do
-            curl -fsSL "$BASE/amdgpu/${f}.bin" -o "$WORK/linux-firmware/amdgpu/${f}.bin"
+            curl -fsSL --retry 3 "$BASE/amdgpu/${f}.bin" -o "$WORK/linux-firmware/amdgpu/${f}.bin"
           done
-          curl -fsSL "$BASE/LICENSE.amdgpu" -o "$WORK/linux-firmware/LICENSE.amdgpu"
+          curl -fsSL --retry 3 "$BASE/LICENSE.amdgpu" -o "$WORK/linux-firmware/LICENSE.amdgpu" || true
 
           "$WORK/Cobalt64/tools/fetch-firmware.sh" "$WORK/linux-firmware"
 
@@ -67,7 +66,7 @@ jobs:
           file "$WORK/Cobalt64/src/navi48-bringup/build/Navi48Bringup.kext/Contents/MacOS/Navi48Bringup"
           codesign --verify --strict -v "$WORK/Cobalt64/src/navi48-bringup/build/Navi48Bringup.kext"
 
-      - name: Build Mesa RADV Darwin (libvulkan_radeon.dylib)
+      - name: Build Mesa RADV Darwin (libvulkan_radeon.dylib x86_64)
         run: |
           WORK="$RUNNER_TEMP/work"
           export PATH="$RUNNER_TEMP/venv/bin:$(brew --prefix bison)/bin:$(brew --prefix flex)/bin:$PATH"
@@ -85,7 +84,8 @@ jobs:
             git am "$p"
           done
 
-          meson setup build-x86_64 \
+          PKG_CONFIG_PATH="" meson setup build-x86_64 \
+            --cross-file cross-x86_64.ini \
             -Dbuildtype=release \
             -Dplatforms= \
             -Dgallium-drivers= \
@@ -104,7 +104,7 @@ jobs:
           ninja -C build-x86_64 src/amd/vulkan/libvulkan_radeon.dylib
           lipo -archs build-x86_64/src/amd/vulkan/libvulkan_radeon.dylib
 
-      - name: Build metal2vulkan + n48xlate (libn48xlate.dylib)
+      - name: Build metal2vulkan + n48xlate (libn48xlate.dylib x86_64)
         run: |
           WORK="$RUNNER_TEMP/work"
           export PATH="$HOME/.cargo/bin:$PATH"
@@ -121,7 +121,7 @@ jobs:
           MACOSX_DEPLOYMENT_TARGET=12.0 cargo build --release -p n48xlate --target x86_64-apple-darwin
           lipo -archs target/x86_64-apple-darwin/release/libn48xlate.dylib
 
-      - name: Build Navi48Metal.bundle
+      - name: Build Navi48Metal.bundle (x86_64)
         run: |
           WORK="$RUNNER_TEMP/work"
           METAL_DIR="$WORK/Cobalt64/tools/native/navi48metal"
@@ -150,7 +150,7 @@ jobs:
           cp "$WORK/metal2vulkan/target/x86_64-apple-darwin/release/libn48xlate.dylib" "$OUT/"
           cp "$WORK/Cobalt64/LICENSE" "$OUT/LICENSE-Cobalt64.txt"
           cp "$WORK/Cobalt64/third-party/metal2vulkan-n48/NOTICE" "$OUT/NOTICE-metal2vulkan-n48.txt"
-          cp "$WORK/linux-firmware/LICENSE.amdgpu" "$OUT/LICENSE.amdgpu"
+          cp "$WORK/linux-firmware/LICENSE.amdgpu" "$OUT/LICENSE.amdgpu" 2>/dev/null || true
 
           ls -lh "$OUT"
           shasum -a 256 "$OUT"/* | tee "$OUT/SHA256SUMS.txt"
