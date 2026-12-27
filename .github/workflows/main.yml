@@ -133,12 +133,14 @@ jobs:
           METAL_DIR="$WORK/Cobalt64/tools/native/navi48metal"
           mkdir -p "$METAL_DIR/spvcache"
 
-          python3 -c 'import sys; p=sys.argv[1]; open(p,"w").write(open(p).read().replace("set -euo pipefail","set -euo pipefail\nsetopt null_glob",1))' "$METAL_DIR/build.sh"
+          python3 -c 'import sys; p=sys.argv[1]; s=open(p).read(); assert "set -euo pipefail" in s; open(p,"w").write(s.replace("set -euo pipefail","set -euo pipefail\nsetopt null_glob",1))' "$METAL_DIR/build.sh"
 
           N48_RADV_LIB="$WORK/mesa/build-x86_64/src/amd/vulkan/libvulkan_radeon.dylib" \
           N48_XLATE_LIB="$WORK/metal2vulkan/target/x86_64-apple-darwin/release/libn48xlate.dylib" \
           N48_VK_INC="-I$(brew --prefix vulkan-headers)/include" \
           "$METAL_DIR/build.sh"
+
+          test -f "$METAL_DIR/build/Navi48Metal.bundle.tar"
 
       - name: Package outputs
         run: |
@@ -154,8 +156,10 @@ jobs:
           cp "$WORK/Cobalt64/third-party/metal2vulkan-n48/NOTICE" "$OUT/NOTICE-metal2vulkan-n48.txt"
           cp "$WORK/linux-firmware/LICENSE.amdgpu" "$OUT/LICENSE.amdgpu" 2>/dev/null || true
 
+          (cd "$OUT" && shasum -a 256 *) > "$RUNNER_TEMP/SHA256SUMS.txt"
+          mv "$RUNNER_TEMP/SHA256SUMS.txt" "$OUT/SHA256SUMS.txt"
           ls -lh "$OUT"
-          shasum -a 256 "$OUT"/* | tee "$OUT/SHA256SUMS.txt"
+          cat "$OUT/SHA256SUMS.txt"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
