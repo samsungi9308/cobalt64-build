@@ -5,7 +5,7 @@ on:
 
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 60
 
     steps:
@@ -19,7 +19,7 @@ jobs:
 
       - name: Install build dependencies
         run: |
-          brew install bison flex vulkan-headers
+          brew install bison flex pkg-config vulkan-headers
 
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install --upgrade pip meson ninja mako pyyaml packaging
@@ -33,12 +33,13 @@ jobs:
           rustup target add x86_64-apple-darwin
           rustc --version
 
-      - name: Clone Cobalt64 and RDNA4FB (MacKernelSDK)
+      - name: Clone Cobalt64 and RDNA4FB (with MacKernelSDK submodule)
         run: |
           mkdir -p "$RUNNER_TEMP/work"
           cd "$RUNNER_TEMP/work"
           git clone --depth 1 https://github.com/Almosst-DEV/Cobalt64.git
-          git clone --depth 1 https://github.com/somestupidgirl/RDNA4FB.git
+          git clone --depth 1 --recurse-submodules --shallow-submodules https://github.com/somestupidgirl/RDNA4FB.git
+          test -d "$RUNNER_TEMP/work/RDNA4FB/MacKernelSDK/Headers"
 
       - name: Fetch AMD Navi 48 firmware blobs
         run: |
@@ -127,11 +128,7 @@ jobs:
           METAL_DIR="$WORK/Cobalt64/tools/native/navi48metal"
           mkdir -p "$METAL_DIR/spvcache"
 
-          python3 -c '
-          p = "'"$METAL_DIR"'/build.sh"
-          s = open(p).read().replace("set -euo pipefail", "set -euo pipefail\nsetopt null_glob", 1)
-          open(p, "w").write(s)
-          '
+          python3 -c 'import sys; p=sys.argv[1]; open(p,"w").write(open(p).read().replace("set -euo pipefail","set -euo pipefail\nsetopt null_glob",1))' "$METAL_DIR/build.sh"
 
           N48_RADV_LIB="$WORK/mesa/build-x86_64/src/amd/vulkan/libvulkan_radeon.dylib" \
           N48_XLATE_LIB="$WORK/metal2vulkan/target/x86_64-apple-darwin/release/libn48xlate.dylib" \
