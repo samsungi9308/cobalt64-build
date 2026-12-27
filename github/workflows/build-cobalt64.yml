@@ -1,0 +1,167 @@
+--- a/build-cobalt64.yml
++++ b/build-cobalt64.yml
+@@ -0,0 +1,164 @@
++name: Build Cobalt64 (RX 9070 / Navi 48)
++
++on:
++  workflow_dispatch:
++
++jobs:
++  build:
++    runs-on: macos-26-intel
++    timeout-minutes: 60
++
++    steps:
++      - name: Check environment & disk space
++        run: |
++          sw_vers
++          uname -m
++          xcodebuild -version || true
++          clang --version
++          df -h
++
++      - name: Install build dependencies
++        run: |
++          brew update
++          brew install bison flex pkg-config vulkan-headers expat zstd
++
++          python3 -m venv "$RUNNER_TEMP/venv"
++          "$RUNNER_TEMP/venv/bin/pip" install --upgrade pip meson ninja mako pyyaml packaging
++
++          if ! command -v rustup >/dev/null 2>&1; then
++            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
++            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
++          fi
++          export PATH="$HOME/.cargo/bin:$PATH"
++          rustup update stable
++          rustup target add x86_64-apple-darwin
++          rustc --version
++
++      - name: Clone Cobalt64 and RDNA4FB (MacKernelSDK)
++        run: |
++          mkdir -p "$RUNNER_TEMP/work"
++          cd "$RUNNER_TEMP/work"
++          git clone --depth 1 https://github.com/Almosst-DEV/Cobalt64.git
++          git clone --depth 1 https://github.com/somestupidgirl/RDNA4FB.git
++
++      - name: Fetch AMD Navi 48 firmware blobs
++        run: |
++          WORK="$RUNNER_TEMP/work"
++          mkdir -p "$WORK/linux-firmware/amdgpu"
++          BASE="https://gitlab.com/kernel-firmware/linux-firmware/-/raw/main"
++
++          for f in \
++            gc_12_0_1_imu gc_12_0_1_me gc_12_0_1_mec gc_12_0_1_pfp \
++            gc_12_0_1_rlc gc_12_0_1_uni_mes \
++            psp_14_0_3_sos psp_14_0_3_ta \
++            sdma_7_0_1 smu_14_0_3; do
++            curl -fsSL "$BASE/amdgpu/${f}.bin" -o "$WORK/linux-firmware/amdgpu/${f}.bin"
++          done
++          curl -fsSL "$BASE/LICENSE.amdgpu" -o "$WORK/linux-firmware/LICENSE.amdgpu"
++
++          "$WORK/Cobalt64/tools/fetch-firmware.sh" "$WORK/linux-firmware"
++
++      - name: Build Navi48Bringup.kext (x86_64)
++        run: |
++          WORK="$RUNNER_TEMP/work"
++          make -C "$WORK/Cobalt64/src/navi48-bringup" \
++            MKSDK="$WORK/RDNA4FB/MacKernelSDK" \
++            all
++          file "$WORK/Cobalt64/src/navi48-bringup/build/Navi48Bringup.kext/Contents/MacOS/Navi48Bringup"
++          codesign --verify --strict -v "$WORK/Cobalt64/src/navi48-bringup/build/Navi48Bringup.kext"
++
++      - name: Build Mesa RADV Darwin (libvulkan_radeon.dylib)
++        run: |
++          WORK="$RUNNER_TEMP/work"
++          export PATH="$RUNNER_TEMP/venv/bin:$(brew --prefix bison)/bin:$(brew --prefix flex)/bin:$PATH"
++
++          git init "$WORK/mesa"
++          cd "$WORK/mesa"
++          git config user.name "ci-builder"
++          git config user.email "ci@example.invalid"
++          git remote add origin https://gitlab.freedesktop.org/mesa/mesa.git
++          git fetch --depth 1 origin f5cb8ee032adabef599ae892ec4e42d796b84da9
++          git checkout FETCH_HEAD
++
++          for p in "$WORK"/Cobalt64/mesa-patches/*.patch; do
++            echo "Applying $(basename "$p")"
++            git am "$p"
++          done
++
++          meson setup build-x86_64 \
++            -Dbuildtype=release \
++            -Dplatforms= \
++            -Dgallium-drivers= \
++            -Dvulkan-drivers=amd \
++            -Dglx=disabled \
++            -Degl=disabled \
++            -Dopengl=false \
++            -Dllvm=disabled \
++            -Dzstd=disabled \
++            -Dvalgrind=disabled \
++            -Dlibunwind=disabled \
++            -Dlmsensors=disabled \
++            -Dxmlconfig=disabled \
++            -Dshader-cache=enabled
++
++          ninja -C build-x86_64 src/amd/vulkan/libvulkan_radeon.dylib
++          lipo -archs build-x86_64/src/amd/vulkan/libvulkan_radeon.dylib
++
++      - name: Build metal2vulkan + n48xlate (libn48xlate.dylib)
++        run: |
++          WORK="$RUNNER_TEMP/work"
++          export PATH="$HOME/.cargo/bin:$PATH"
++
++          git init "$WORK/metal2vulkan"
++          cd "$WORK/metal2vulkan"
++          git remote add origin https://github.com/steelbrain/metal2vulkan.git
++          git fetch --depth 1 origin 43c46ac8a24adf1a6e872b8a52c706ec9614fad0
++          git checkout FETCH_HEAD
++
++          git apply "$WORK/Cobalt64/third-party/metal2vulkan-n48/patches/0001-metal2vulkan-changes-for-n48xlate.patch"
++          cp -R "$WORK/Cobalt64/third-party/metal2vulkan-n48/n48xlate" .
++
++          MACOSX_DEPLOYMENT_TARGET=12.0 cargo build --release -p n48xlate --target x86_64-apple-darwin
++          lipo -archs target/x86_64-apple-darwin/release/libn48xlate.dylib
++
++      - name: Build Navi48Metal.bundle
++        run: |
++          WORK="$RUNNER_TEMP/work"
++          METAL_DIR="$WORK/Cobalt64/tools/native/navi48metal"
++          mkdir -p "$METAL_DIR/spvcache"
++
++          python3 -c '
++          p = "'"$METAL_DIR"'/build.sh"
++          s = open(p).read().replace("set -euo pipefail", "set -euo pipefail\nsetopt null_glob", 1)
++          open(p, "w").write(s)
++          '
++
++          N48_RADV_LIB="$WORK/mesa/build-x86_64/src/amd/vulkan/libvulkan_radeon.dylib" \
++          N48_XLATE_LIB="$WORK/metal2vulkan/target/x86_64-apple-darwin/release/libn48xlate.dylib" \
++          N48_VK_INC="-I$(brew --prefix vulkan-headers)/include" \
++          "$METAL_DIR/build.sh"
++
++      - name: Package outputs
++        run: |
++          WORK="$RUNNER_TEMP/work"
++          OUT="$RUNNER_TEMP/out"
++          mkdir -p "$OUT"
++
++          tar --no-xattrs -C "$WORK/Cobalt64/src/navi48-bringup/build" -cf "$OUT/Navi48Bringup.kext.tar" Navi48Bringup.kext
++          cp "$WORK/Cobalt64/tools/native/navi48metal/build/Navi48Metal.bundle.tar" "$OUT/"
++          cp "$WORK/mesa/build-x86_64/src/amd/vulkan/libvulkan_radeon.dylib" "$OUT/"
++          cp "$WORK/metal2vulkan/target/x86_64-apple-darwin/release/libn48xlate.dylib" "$OUT/"
++          cp "$WORK/Cobalt64/LICENSE" "$OUT/LICENSE-Cobalt64.txt"
++          cp "$WORK/Cobalt64/third-party/metal2vulkan-n48/NOTICE" "$OUT/NOTICE-metal2vulkan-n48.txt"
++          cp "$WORK/linux-firmware/LICENSE.amdgpu" "$OUT/LICENSE.amdgpu"
++
++          ls -lh "$OUT"
++          shasum -a 256 "$OUT"/* | tee "$OUT/SHA256SUMS.txt"
++
++      - name: Upload artifact
++        uses: actions/upload-artifact@v4
++        with:
++          name: cobalt64-navi48-x86_64
++          path: ${{ runner.temp }}/out/
++          retention-days: 14
++
