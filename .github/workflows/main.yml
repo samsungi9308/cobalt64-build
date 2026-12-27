@@ -19,7 +19,7 @@ jobs:
 
       - name: Install build dependencies
         run: |
-          brew install bison flex pkg-config vulkan-headers
+          brew install bison flex pkg-config vulkan-headers glslang
 
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install --upgrade pip meson ninja mako pyyaml packaging
@@ -93,14 +93,19 @@ jobs:
             -Dvulkan-drivers=amd \
             -Dglx=disabled \
             -Degl=disabled \
+            -Dgles1=disabled \
+            -Dgles2=disabled \
             -Dopengl=false \
             -Dllvm=disabled \
+            -Damd-use-llvm=false \
             -Dzstd=disabled \
+            -Ddisplay-info=disabled \
             -Dvalgrind=disabled \
             -Dlibunwind=disabled \
             -Dlmsensors=disabled \
             -Dxmlconfig=disabled \
-            -Dshader-cache=enabled
+            -Dshader-cache=enabled \
+            || { tail -n 80 build-x86_64/meson-logs/meson-log.txt 2>/dev/null || true; exit 1; }
 
           ninja -C build-x86_64 src/amd/vulkan/libvulkan_radeon.dylib
           lipo -archs build-x86_64/src/amd/vulkan/libvulkan_radeon.dylib
